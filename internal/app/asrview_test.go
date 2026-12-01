@@ -113,6 +113,9 @@ func TestFailedTranscriptionKeepsItsSteps(t *testing.T) {
 			t.Errorf("the failed page does not show %q: %q", want, tt.Texts())
 		}
 	}
+	if path := asrLogPath(); path == "" || !hasTextPart(tt, path) {
+		t.Errorf("the failed page does not show the log's path %q: %q", path, tt.Texts())
+	}
 	dir, _ := mygo.App.Path(mygo.PathUserData)
 	log, err := os.ReadFile(filepath.Join(dir, "asr.log"))
 	if err != nil {

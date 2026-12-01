@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Beeta/voxi/internal/asr"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -43,7 +44,18 @@ func (a *app) asrSteps(c *ui.Context, p asr.Progress, running bool) {
 				}
 			})
 		}
-		ui.Text(c, "每一步都记在应用数据目录的 asr.log 里，出问题时可以把它发给开发者。").FontSize(11).TextColor(muted)
+		if path := asrLogPath(); path != "" {
+			ui.Text(c, "每一步都记在这个文件里，出问题时可以把它发给开发者：").FontSize(11).TextColor(muted)
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, path).FontSize(11).TextColor(muted).Selectable().Grow(1)
+				if toolButton(c, "asr-show-log", "显示", false).Clicked() {
+					mygo.Shell.ShowItemInFolder(path)
+					a.setStatus("已在 Finder 中显示 asr.log")
+				}
+			})
+		} else {
+			ui.Text(c, "每一步都记在应用数据目录的 asr.log 里，出问题时可以把它发给开发者。").FontSize(11).TextColor(muted)
+		}
 	})
 }
 

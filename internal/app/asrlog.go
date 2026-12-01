@@ -28,15 +28,25 @@ type asrLog struct {
 // asrLogMax is how large asr.log may grow before it starts over.
 const asrLogMax = 1 << 20
 
+// asrLogPath is where the transcription log lives, and "" when the app's data
+// directory cannot be resolved. The view shows it, so the hint names a file
+// the user can actually open.
+func asrLogPath() string {
+	dir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "asr.log")
+}
+
 // newASRLog opens the log for one transcription of rec. A log that cannot
 // be opened is no reason to stop transcribing: the methods then do nothing.
 func newASRLog(rec store.Recording) *asrLog {
 	l := &asrLog{start: time.Now()}
-	dir, err := mygo.App.Path(mygo.PathUserData)
-	if err != nil {
+	path := asrLogPath()
+	if path == "" {
 		return l
 	}
-	path := filepath.Join(dir, "asr.log")
 	if fi, err := os.Stat(path); err == nil && fi.Size() > asrLogMax {
 		os.Remove(path)
 	}
