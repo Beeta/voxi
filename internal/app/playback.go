@@ -106,6 +106,7 @@ func (a *app) transcriptView(c *ui.Context, rec store.Recording) {
 func (a *app) tabAction(c *ui.Context, rec store.Recording) {
 	switch a.tab {
 	case 0:
+		a.exportAction(c, rec)
 		a.transcribeAction(c, rec)
 	case 1:
 		a.quickModelSelect(c, "sum-model")

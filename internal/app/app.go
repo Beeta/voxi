@@ -157,6 +157,15 @@ type app struct {
 	// the service.
 	runASR func(key, cloudflared, path string, duration float64, onProgress func(asr.Progress)) (*store.Transcript, error)
 
+	// saveFile is the native save dialog the transcript export asks where to
+	// write. A field so a test can answer it without opening a dialog.
+	saveFile func(mygo.SaveDialogOptions) (string, error)
+
+	// exporting is a save or write under way; exportDir is where the last
+	// one went, and where the next dialog starts.
+	exporting bool
+	exportDir string
+
 	// version is the app's version, shown in the settings dialog. It is
 	// empty for a build that carries none, such as a plain `go run`.
 	version string
