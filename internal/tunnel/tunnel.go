@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -144,11 +145,66 @@ func safeExt(path string) string {
 var (
 	tunnelURLRe   = regexp.MustCompile(`https://[-a-z0-9]+\.trycloudflare\.com`)
 	tunnelReadyRe = regexp.MustCompile(`Registered tunnel connection`)
+	// cloudflared stamps every line with a UTC time, which the tail does not
+	// need to carry into an error message.
+	logStampRe = regexp.MustCompile(`^\d{4}-\d\d-\d\dT[\d:.]+Z\s+`)
 )
 
 // tunnelReadyGrace bounds the wait for cloudflared's "registered" log before
 // handing off to reachability probing.
 const tunnelReadyGrace = 8 * time.Second
+
+// tunnelStartTimeout bounds the wait for cloudflared's quick-tunnel URL. A
+// var, so tests can shorten it.
+var tunnelStartTimeout = 30 * time.Second
+
+// stderrTailLines is how many of cloudflared's last lines an error carries.
+const stderrTailLines = 4
+
+// stderrTail keeps cloudflared's last lines. When it fails before giving us a
+// URL, the reason is only in that output — the quick-tunnel service answers
+// 429 when the public IP (shared at an office) has asked too often, and the
+// log used to say nothing but "timeout".
+type stderrTail struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (t *stderrTail) add(line string) {
+	line = strings.TrimSpace(logStampRe.ReplaceAllString(line, ""))
+	if line == "" {
+		return
+	}
+	if len(line) > 300 {
+		line = line[:300] + "…"
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lines = append(t.lines, line)
+	if len(t.lines) > stderrTailLines {
+		t.lines = t.lines[len(t.lines)-stderrTailLines:]
+	}
+}
+
+func (t *stderrTail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.Join(t.lines, " | ")
+}
+
+// cloudflaredFailure turns cloudflared's last words into the reason to show.
+// The 429 is called out because waiting a minute or two is the whole fix,
+// and nothing else in the flow says so.
+func cloudflaredFailure(tail string) error {
+	switch {
+	case strings.Contains(tail, "429"):
+		return fmt.Errorf("Cloudflare 临时隧道被限流（429）：同一出口 IP 请求太频繁，等一两分钟再重试。cloudflared：%s", tail)
+	case tail == "":
+		return fmt.Errorf("cloudflared 在给出隧道地址前退出，没有输出")
+	default:
+		return fmt.Errorf("cloudflared 在给出隧道地址前退出：%s", tail)
+	}
+}
 
 // StartTunnel runs a cloudflared quick tunnel mapping localPort to a public
 // URL and returns that base URL. The process dies when ctx is cancelled.
@@ -159,21 +215,31 @@ func StartTunnel(ctx context.Context, localPort int, cloudflared string) (string
 	}
 	cmd := exec.CommandContext(ctx, bin, "tunnel", "--url",
 		fmt.Sprintf("http://localhost:%d", localPort))
-	stderr, err := cmd.StderrPipe()
+	pr, pw, err := os.Pipe()
 	if err != nil {
 		return "", err
 	}
+	cmd.Stderr = pw
 	if err := cmd.Start(); err != nil {
+		pr.Close()
+		pw.Close()
 		return "", fmt.Errorf("启动 cloudflared 失败：%w", err)
 	}
+	pw.Close() // the child holds its own copy; ours would keep the reader open
+
 	urlCh := make(chan string, 1)
 	readyCh := make(chan struct{})
+	var tail stderrTail
+	scanned := make(chan struct{})
 	go func() {
-		sc := bufio.NewScanner(stderr)
+		defer close(scanned)
+		defer pr.Close()
+		sc := bufio.NewScanner(pr)
 		sc.Buffer(make([]byte, 64*1024), 1024*1024)
 		var registered bool
 		for sc.Scan() {
 			line := sc.Text()
+			tail.add(line)
 			if m := tunnelURLRe.FindString(line); m != "" {
 				select {
 				case urlCh <- m:
@@ -186,17 +252,26 @@ func StartTunnel(ctx context.Context, localPort int, cloudflared string) (string
 			}
 		}
 	}()
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+
 	var base string
 	select {
 	case base = <-urlCh:
-	case <-time.After(30 * time.Second):
-		return "", fmt.Errorf("等待 cloudflared 隧道地址超时")
+	case <-exited:
+		<-scanned // every last line of cloudflared's is in tail
+		return "", cloudflaredFailure(tail.String())
+	case <-time.After(tunnelStartTimeout):
+		return "", fmt.Errorf("等待 cloudflared 隧道地址超时（最后输出：%s）", tail.String())
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
 	select {
 	case <-readyCh:
 	case <-time.After(tunnelReadyGrace):
+	case <-exited:
+		<-scanned
+		return "", cloudflaredFailure(tail.String())
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
